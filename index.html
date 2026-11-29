@@ -28,7 +28,7 @@ body{
 }
 main,section{max-width:640px; margin:0 auto; padding:0 16px calc(96px + env(safe-area-inset-bottom))}
 [hidden]{display:none !important}
-button,input,textarea{font:inherit; color:inherit}
+button,input,textarea,select{font:inherit; color:inherit}
 button{cursor:pointer}
 :focus-visible{outline:3px solid var(--accent); outline-offset:2px}
 
@@ -46,7 +46,7 @@ button{cursor:pointer}
 .titlerow{display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin-bottom:10px}
 h1{margin:0; font-size:30px; line-height:1.1; letter-spacing:-.015em}
 .count{color:var(--muted); font-size:15px}
-input[type=search],input[type=text],textarea{
+input[type=search],input[type=text],textarea,select{
   width:100%; background:var(--card); border:1px solid var(--line); border-radius:8px;
   padding:12px 14px; min-height:46px;
 }
@@ -196,6 +196,11 @@ service cloud.firestore {
   }
   function setNotice(msg){ const n = $('#notice'); n.textContent = msg || ''; n.hidden = !msg; }
   const sortBoxes = () => boxes.sort((a, b) => collator.compare(a.number, b.number));
+  const LOCS = ['Gæsteværelse', 'Andet kælderrum', 'Andet'];
+  // Older boxes have no createdAt, but their id starts with a base-36 timestamp.
+  const createdOf = b => b.createdAt || (parseInt(String(b.id).slice(1, -3), 36) || 0);
+  const lastBox = () => boxes.length ? boxes.reduce((a, b) => createdOf(b) > createdOf(a) ? b : a) : null;
+  const locText = b => [b.location, b.locationNote].filter(Boolean).join(', ');
   const describe = e => (e && e.code === 'permission-denied')
     ? 'Firestore is blocking access. Check that the rules from Family sync are published.'
     : String((e && e.message) || e);
@@ -414,15 +419,18 @@ service cloud.firestore {
 
   /* ---------- list ---------- */
   function nextNumber(){
-    const nums = boxes.map(b => parseInt(b.number, 10)).filter(n => !isNaN(n));
-    return String((nums.length ? Math.max.apply(null, nums) : 0) + 1);
+    const last = lastBox();
+    if(!last) return '1';
+    const m = String(last.number).match(/^(.*?)(\d+)$/);
+    if(m) return m[1] + String(parseInt(m[2], 10) + 1).padStart(m[2].length, '0');
+    return '';
   }
   function renderList(){
     const ul = $('#list');
     if(!ready){ $('#count').textContent = ''; ul.innerHTML = '<li class="empty-state">Loading boxes…</li>'; return; }
     const term = q.trim().toLowerCase();
     const shown = term
-      ? boxes.filter(b => ['box ' + b.number, b.number, b.description, b.location].join(' ').toLowerCase().includes(term))
+      ? boxes.filter(b => ['box ' + b.number, b.number, b.description, locText(b)].join(' ').toLowerCase().includes(term))
       : boxes;
     $('#count').textContent = term
       ? shown.length + ' of ' + boxes.length
@@ -441,7 +449,7 @@ service cloud.firestore {
         <div class="body">
           <span class="sticker">Box ${hl(b.number)}</span>
           <span class="desc">${hl(b.description)}</span>
-          ${b.location ? `<span class="loc">${hl(b.location)}</span>` : ''}
+          ${locText(b) ? `<span class="loc">${hl(locText(b))}</span>` : ''}
         </div>
       </button></li>`).join('');
   }
@@ -466,7 +474,7 @@ service cloud.firestore {
       ${persistent() ? '' : '<div class="notice">Not saved permanently. This box is lost when you close this page.</div>'}
       <span class="sticker big">Box ${esc(b.number)}</span>
       <p class="detail-desc">${esc(b.description)}</p>
-      ${b.location ? `<p class="detail-loc">${esc(b.location)}</p>` : ''}
+      ${locText(b) ? `<p class="detail-loc">${esc(locText(b))}</p>` : ''}
       ${photosHtml}
       <button class="btn danger" data-act="delete">${confirmDelete ? 'Tap again to delete this box' : 'Delete box'}</button>`;
   }
@@ -506,11 +514,16 @@ service cloud.firestore {
   async function openEdit(id){
     let photos = [], b = null;
     if(id){ b = boxes.find(x => x.id === id); photos = (detailPhotos !== null ? detailPhotos : await detailPromise).slice(); }
+    const prev = id ? null : lastBox();   // new boxes start with the previous box's location
+    let loc = b ? (b.location || '') : (prev && LOCS.includes(prev.location) ? prev.location : '');
+    let note = b ? (b.locationNote || '') : '';
+    if(loc && !LOCS.includes(loc)){ note = note ? loc + ', ' + note : loc; loc = 'Andet'; }   // older free-text locations
     draft = {
       id: id || null,
       number: b ? b.number : nextNumber(),
       description: b ? b.description : '',
-      location: b ? b.location : '',
+      location: loc,
+      locationNote: note,
       photos: photos
     };
     views.edit.innerHTML = `
@@ -524,8 +537,15 @@ service cloud.firestore {
       <p class="hint">Match the number on the box's label.</p>
       <label class="field" for="fDesc">What's in it</label>
       <textarea id="fDesc" maxlength="200" placeholder="Winter coats, ski gloves, spare scarves">${esc(draft.description)}</textarea>
-      <label class="field" for="fLoc">Where it sits (optional)</label>
-      <input id="fLoc" type="text" value="${esc(draft.location)}" maxlength="80" placeholder="Left shelf, second row" autocomplete="off">
+      <label class="field" for="fLoc">Location</label>
+      <select id="fLoc">
+        <option value="">Choose location</option>
+        ${LOCS.map(o => `<option value="${esc(o)}" ${draft.location === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}
+      </select>
+      <div id="noteWrap" ${draft.location === 'Andet' ? '' : 'hidden'}>
+        <label class="field" for="fNote">Comment (optional)</label>
+        <input id="fNote" type="text" value="${esc(draft.locationNote)}" maxlength="80" placeholder="Left shelf, second row" autocomplete="off">
+      </div>
       <label class="field">Photos</label>
       <div id="pgrid" class="pgrid"></div>
       <p class="hint">Up to ${MAX_PHOTOS} photos. Photos are shrunk to save space.</p>
@@ -546,6 +566,7 @@ service cloud.firestore {
     if(msg) el.scrollIntoView({block:'nearest'});
   }
   views.edit.addEventListener('change', async e => {
+    if(e.target.id === 'fLoc'){ $('#noteWrap').hidden = (e.target.value !== 'Andet'); return; }
     if(!e.target.classList.contains('pick')) return;
     const files = Array.from(e.target.files || []).slice(0, MAX_PHOTOS - draft.photos.length);
     e.target.value = '';
@@ -566,7 +587,8 @@ service cloud.firestore {
   async function saveBox(btn){
     const number = $('#fNumber').value.trim();
     const description = $('#fDesc').value.trim();
-    const location = $('#fLoc').value.trim();
+    const location = $('#fLoc').value;
+    const locationNote = location === 'Andet' ? $('#fNote').value.trim() : '';
     if(!number) return formError('Enter the box number from its label.');
     if(!description) return formError('Add a short description of what’s inside.');
     if(boxes.some(b => b.number.toLowerCase() === number.toLowerCase() && b.id !== draft.id))
@@ -576,7 +598,8 @@ service cloud.firestore {
     const id = draft.id || ('b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5));
     let thumb = null;
     try{ if(draft.photos.length) thumb = await scaleImage(draft.photos[0], 240, 0.65); } catch(e){}
-    const entry = {id, number, description, location, thumb, photoCount: draft.photos.length};
+    const old = boxes.find(b => b.id === id);
+    const entry = {id, number, description, location, locationNote, thumb, photoCount: draft.photos.length, createdAt: old ? createdOf(old) : Date.now()};
     let ok = await dbSave(entry, draft.photos);
     if(!ok && !cloud && kvMode !== 'mem'){
       // Permanent storage isn't working here: keep the box for this session and say so.
@@ -626,7 +649,7 @@ service cloud.firestore {
       for(const b of data.boxes){
         if(!b.id || b.number == null) continue;
         const photos = Array.isArray(b.photos) ? b.photos : [];
-        const entry = {id: b.id, number: String(b.number), description: b.description || '', location: b.location || '', thumb: b.thumb || null, photoCount: photos.length};
+        const entry = {id: b.id, number: String(b.number), description: b.description || '', location: b.location || '', locationNote: b.locationNote || '', thumb: b.thumb || null, photoCount: photos.length, createdAt: b.createdAt || createdOf(b)};
         if(!(await dbSave(entry, photos))) throw new Error('Couldn’t store box ' + entry.number + ' after ' + n + ' boxes.');
         const i = boxes.findIndex(x => x.id === entry.id);
         if(i >= 0) boxes[i] = entry; else boxes.push(entry);
