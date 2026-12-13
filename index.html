@@ -117,6 +117,26 @@ label.field{display:block; font-weight:600; margin:18px 0 6px}
 .steps li{margin:8px 0}
 .linkrow{display:flex; gap:10px; flex-wrap:wrap; margin-top:10px}
 
+.map{width:100%; max-width:520px; display:block; margin:10px auto; border-radius:8px; border:1px solid var(--line); background:var(--bg); touch-action:manipulation}
+.r-room{fill:var(--card); stroke:var(--ink); stroke-width:1.2}
+.r-item{fill:var(--ph); stroke:var(--muted); stroke-width:.5}
+.r-item.nostroke{stroke:none}
+.r-wall{fill:none; stroke:var(--ink); stroke-width:.9}
+.r-gap{stroke:var(--card); stroke-width:2.4}
+.r-win{stroke:var(--accent); stroke-width:2.2}
+.r-win2{stroke:var(--card); stroke-width:.8}
+.r-label{fill:var(--muted); font-size:2.8px; text-anchor:middle; dominant-baseline:central; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.r-tag rect{fill:var(--tape)}
+.r-tag text{fill:var(--tape-ink); font-size:2.8px; font-weight:700; text-anchor:middle; dominant-baseline:central; font-family:"Arial Narrow","Roboto Condensed","Helvetica Neue",sans-serif; font-stretch:condensed}
+.r-tag.dim{opacity:.75; pointer-events:none}
+.r-tag.active{pointer-events:none}
+.r-tag.active rect{fill:var(--accent)}
+.r-tag.active text{fill:var(--accent-ink)}
+.r-tag[data-id]{cursor:pointer}
+.r-ring{fill:none; stroke:var(--accent); stroke-width:.7; pointer-events:none}
+.tabs{display:flex; gap:8px; margin:6px 0 10px}
+.tab{flex:1; border:1px solid var(--line); background:var(--card); border-radius:8px; padding:10px 8px; min-height:44px; font-weight:600}
+.tab.on{background:var(--accent); color:var(--accent-ink); border-color:var(--accent)}
 .lightbox{position:fixed; inset:0; background:rgba(0,0,0,.92); z-index:50; display:grid; place-items:center; padding:12px}
 .lightbox img{max-width:100%; max-height:100%; border-radius:4px}
 
@@ -129,7 +149,7 @@ label.field{display:block; font-weight:600; margin:18px 0 6px}
 
 <main id="listView">
   <header class="top">
-    <div class="titlerow"><h1>Basement</h1><span id="count" class="count"></span></div>
+    <div class="titlerow"><h1>Basement</h1><span style="display:flex; align-items:center; gap:12px"><span id="count" class="count"></span><button class="linkbtn" id="mapBtn">Map</button></span></div>
     <input id="search" type="search" placeholder="Search by number or contents" aria-label="Search boxes" autocomplete="off">
   </header>
   <p id="syncStatus" class="count" role="status" style="margin:6px 0 0" hidden></p>
@@ -147,6 +167,7 @@ label.field{display:block; font-weight:600; margin:18px 0 6px}
 
 <section id="detailView" hidden></section>
 <section id="editView" hidden></section>
+<section id="mapView" hidden></section>
 <section id="syncView" hidden></section>
 <div id="lightbox" class="lightbox" hidden><img alt="Box photo, enlarged"></div>
 
@@ -182,7 +203,7 @@ service cloud.firestore {
   const persistent = () => !!cloud || kvMode !== 'mem';
 
   const $ = s => document.querySelector(s);
-  const views = {list:$('#listView'), detail:$('#detailView'), edit:$('#editView'), sync:$('#syncView')};
+  const views = {list:$('#listView'), detail:$('#detailView'), edit:$('#editView'), map:$('#mapView'), sync:$('#syncView')};
   const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function hl(text){
     const t = String(text == null ? '' : text), term = q.trim();
@@ -350,6 +371,7 @@ service cloud.firestore {
     else if(!views.detail.hidden){
       if(boxes.some(b => b.id === current)) renderDetail(); else showList();
     }
+    else if(!views.map.hidden) renderMapView();
   }
 
   /* ---------- data operations (same calls for local and cloud) ---------- */
@@ -417,6 +439,104 @@ service cloud.firestore {
     return scaleImage(dataUrl, 800, 0.6);
   }
 
+  /* ---------- room maps (drawn from the hand sketch; units are roughly 10 cm) ---------- */
+  const ROOMS = {
+    'Gæsteværelse': {
+      w: 63, h: 70,
+      items: [
+        {t: 'Desk', x: 10.7, y: 0, w: 23, h: 12.8},
+        {t: 'Bed', x: 41.5, y: 23.8, w: 21.5, h: 26.7},
+        {t: 'Wine room', x: 0, y: 44.5, w: 15, h: 25.5, fs: 2.3, walls: 'M0 44.5H15V60M15 65V70'}
+      ],
+      doors: [{side: 'right', from: 6, to: 16}, {side: 'bottom', from: 16.4, to: 29.2, label: 'Door'}],
+      windows: [{side: 'left', from: 22.5, to: 39.5}]
+    },
+    'Andet kælderrum': {
+      w: 61, h: 70,
+      items: [],
+      doors: [{side: 'left', from: 6, to: 16}, {side: 'bottom', from: 29, to: 42.5, label: 'Door'}],
+      windows: [{side: 'right', from: 13.5, to: 37}]
+    }
+  };
+  function wallSeg(R, side, a, b){
+    if(side === 'left') return [0, a, 0, b];
+    if(side === 'right') return [R.w, a, R.w, b];
+    if(side === 'top') return [a, 0, b, 0];
+    return [a, R.h, b, R.h];
+  }
+  function tagSvg(label, x, y, cls, id){
+    const w = Math.max(5.6, 1.9 * String(label).length + 2.6), h = 5;
+    return `<g class="r-tag ${cls || ''}" ${id ? `data-id="${esc(id)}"` : ''} transform="translate(${x.toFixed(2)} ${y.toFixed(2)})"><rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="1.2"/><text x="0" y="0">${esc(label)}</text></g>`;
+  }
+  // o.tags: 'click' (tags open their box), 'static' (faint) or none; o.skipId hides one box; o.pin = {x, y, label}; o.tap lets taps place a spot
+  function roomSvg(roomKey, o){
+    o = o || {};
+    const R = ROOMS[roomKey];
+    let s = `<svg class="map" viewBox="-2 -2 ${R.w + 4} ${R.h + 4}" role="img" aria-label="Map of ${esc(roomKey)}" ${o.tap ? 'data-tap="1"' : ''}>`;
+    s += `<rect class="r-room" x="0" y="0" width="${R.w}" height="${R.h}"/>`;
+    R.items.forEach(it => {
+      s += `<rect class="r-item ${it.walls ? 'nostroke' : ''}" x="${it.x}" y="${it.y}" width="${it.w}" height="${it.h}"/>`;
+      if(it.walls) s += `<path class="r-wall" d="${it.walls}"/>`;
+      s += `<text class="r-label" style="font-size:${it.fs || 2.8}px" x="${it.x + it.w / 2}" y="${it.y + it.h / 2}">${esc(it.t)}</text>`;
+    });
+    R.doors.forEach(d => {
+      const g = wallSeg(R, d.side, d.from, d.to);
+      s += `<line class="r-gap" x1="${g[0]}" y1="${g[1]}" x2="${g[2]}" y2="${g[3]}"/>`;
+      if(d.label) s += `<text class="r-label" x="${(d.from + d.to) / 2}" y="${R.h - 3}">${esc(d.label)}</text>`;
+    });
+    R.windows.forEach(w => {
+      const g = wallSeg(R, w.side, w.from, w.to);
+      s += `<line class="r-win" x1="${g[0]}" y1="${g[1]}" x2="${g[2]}" y2="${g[3]}"/><line class="r-win2" x1="${g[0]}" y1="${g[1]}" x2="${g[2]}" y2="${g[3]}"/>`;
+    });
+    if(o.tags){
+      boxes.forEach(b => {
+        if(b.location !== roomKey || b.pinX == null || b.pinY == null || b.id === o.skipId) return;
+        s += tagSvg(b.number, b.pinX * R.w, b.pinY * R.h, o.tags === 'click' ? '' : 'dim', o.tags === 'click' ? b.id : null);
+      });
+    }
+    if(o.pin){
+      const px = o.pin.x * R.w, py = o.pin.y * R.h;
+      s += `<circle class="r-ring" cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="5.4"/>` + tagSvg(o.pin.label, px, py, 'active');
+    }
+    return s + '</svg>';
+  }
+  function mapBlock(b){
+    if(!ROOMS[b.location]) return '';
+    if(b.pinX == null) return '<p class="muted">No spot on the map yet. Tap Edit to place it.</p>';
+    return `<div>${roomSvg(b.location, {tags: 'static', skipId: b.id, pin: {x: b.pinX, y: b.pinY, label: b.number}})}<p class="hint" style="text-align:center">${esc(b.location)}</p></div>`;
+  }
+  let mapRoom = 'Gæsteværelse';
+  function renderMapView(){
+    const inRoom = boxes.filter(b => b.location === mapRoom);
+    const missing = inRoom.filter(b => b.pinX == null).length;
+    views.map.innerHTML = `
+      <div class="bar"><button class="linkbtn" data-act="back">Back</button><h2>Room map</h2><span></span></div>
+      <div class="tabs" role="tablist">${Object.keys(ROOMS).map(k =>
+        `<button class="tab ${k === mapRoom ? 'on' : ''}" data-act="room" data-room="${esc(k)}" role="tab" aria-selected="${k === mapRoom}">${esc(k)}</button>`).join('')}</div>
+      ${roomSvg(mapRoom, {tags: 'click'})}
+      <p class="hint">Tap a box number to open it. Blue double lines are windows, and gaps in the walls are doors.</p>
+      ${missing ? `<p class="hint">${missing} ${missing === 1 ? 'box here has' : 'boxes here have'} no spot on the map yet.</p>` : ''}`;
+  }
+  views.map.addEventListener('click', e => {
+    const t = e.target.closest('[data-id]');
+    if(t){ openDetail(t.dataset.id); return; }
+    const el = e.target.closest('[data-act]'); if(!el) return;
+    if(el.dataset.act === 'back') showList();
+    else if(el.dataset.act === 'room'){ mapRoom = el.dataset.room; renderMapView(); }
+  });
+  function renderEditMap(){
+    const wrap = $('#mapWrap'); if(!wrap) return;
+    const room = $('#fLoc').value;
+    draft.location = room;
+    if(!ROOMS[room]){ wrap.hidden = true; return; }
+    wrap.hidden = false;
+    const label = $('#fNumber').value.trim() || '?';
+    $('#mapBox').innerHTML = roomSvg(room, {tap: true, tags: 'static', skipId: draft.id,
+      pin: draft.pinX != null ? {x: draft.pinX, y: draft.pinY, label: label} : null});
+    $('#mapHint').textContent = draft.pinX != null ? 'Tap the map to move the spot.' : 'Tap the map where this box sits.';
+    $('#clearPin').hidden = draft.pinX == null;
+  }
+
   /* ---------- list ---------- */
   function nextNumber(){
     const last = lastBox();
@@ -475,6 +595,7 @@ service cloud.firestore {
       <span class="sticker big">Box ${esc(b.number)}</span>
       <p class="detail-desc">${esc(b.description)}</p>
       ${locText(b) ? `<p class="detail-loc">${esc(locText(b))}</p>` : ''}
+      ${mapBlock(b)}
       ${photosHtml}
       <button class="btn danger" data-act="delete">${confirmDelete ? 'Tap again to delete this box' : 'Delete box'}</button>`;
   }
@@ -524,6 +645,8 @@ service cloud.firestore {
       description: b ? b.description : '',
       location: loc,
       locationNote: note,
+      pinX: b && b.pinX != null ? b.pinX : null,
+      pinY: b && b.pinY != null ? b.pinY : null,
       photos: photos
     };
     views.edit.innerHTML = `
@@ -546,11 +669,17 @@ service cloud.firestore {
         <label class="field" for="fNote">Comment (optional)</label>
         <input id="fNote" type="text" value="${esc(draft.locationNote)}" maxlength="80" placeholder="Left shelf, second row" autocomplete="off">
       </div>
+      <div id="mapWrap" hidden>
+        <label class="field">Spot in the room</label>
+        <div id="mapBox"></div>
+        <p class="hint" id="mapHint"></p>
+        <button class="linkbtn" data-act="clearpin" id="clearPin" hidden>Remove spot</button>
+      </div>
       <label class="field">Photos</label>
       <div id="pgrid" class="pgrid"></div>
       <p class="hint">Up to ${MAX_PHOTOS} photos. Photos are shrunk to save space.</p>
       <p id="formError" class="error" role="alert" hidden></p>`;
-    renderPhotoGrid(); show('edit');
+    renderPhotoGrid(); renderEditMap(); show('edit');
     if(!id) $('#fDesc').focus();
   }
   function renderPhotoGrid(){
@@ -566,7 +695,11 @@ service cloud.firestore {
     if(msg) el.scrollIntoView({block:'nearest'});
   }
   views.edit.addEventListener('change', async e => {
-    if(e.target.id === 'fLoc'){ $('#noteWrap').hidden = (e.target.value !== 'Andet'); return; }
+    if(e.target.id === 'fLoc'){
+      $('#noteWrap').hidden = (e.target.value !== 'Andet');
+      if(e.target.value !== draft.location){ draft.pinX = null; draft.pinY = null; }   // a spot belongs to one room
+      renderEditMap(); return;
+    }
     if(!e.target.classList.contains('pick')) return;
     const files = Array.from(e.target.files || []).slice(0, MAX_PHOTOS - draft.photos.length);
     e.target.value = '';
@@ -577,10 +710,21 @@ service cloud.firestore {
     }
     renderPhotoGrid();
   });
+  views.edit.addEventListener('input', e => { if(e.target.id === 'fNumber') renderEditMap(); });
   views.edit.addEventListener('click', async e => {
+    const svg = e.target.closest('svg.map[data-tap]');
+    if(svg && ROOMS[draft.location]){
+      const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+      const p = pt.matrixTransform(svg.getScreenCTM().inverse());
+      const R = ROOMS[draft.location];
+      draft.pinX = Math.min(1, Math.max(0, p.x / R.w));
+      draft.pinY = Math.min(1, Math.max(0, p.y / R.h));
+      renderEditMap(); return;
+    }
     const el = e.target.closest('[data-act]'); if(!el) return;
     const act = el.dataset.act;
     if(act === 'cancel'){ draft = null; if(current && boxes.some(b => b.id === current)) show('detail'); else showList(); }
+    else if(act === 'clearpin'){ draft.pinX = null; draft.pinY = null; renderEditMap(); }
     else if(act === 'rmphoto'){ draft.photos.splice(+el.dataset.i, 1); renderPhotoGrid(); }
     else if(act === 'save') saveBox(el);
   });
@@ -599,7 +743,9 @@ service cloud.firestore {
     let thumb = null;
     try{ if(draft.photos.length) thumb = await scaleImage(draft.photos[0], 240, 0.65); } catch(e){}
     const old = boxes.find(b => b.id === id);
-    const entry = {id, number, description, location, locationNote, thumb, photoCount: draft.photos.length, createdAt: old ? createdOf(old) : Date.now()};
+    const hasPin = !!ROOMS[location] && draft.pinX != null;
+    const entry = {id, number, description, location, locationNote, thumb, photoCount: draft.photos.length, createdAt: old ? createdOf(old) : Date.now(),
+      pinX: hasPin ? draft.pinX : null, pinY: hasPin ? draft.pinY : null};
     let ok = await dbSave(entry, draft.photos);
     if(!ok && !cloud && kvMode !== 'mem'){
       // Permanent storage isn't working here: keep the box for this session and say so.
@@ -649,7 +795,7 @@ service cloud.firestore {
       for(const b of data.boxes){
         if(!b.id || b.number == null) continue;
         const photos = Array.isArray(b.photos) ? b.photos : [];
-        const entry = {id: b.id, number: String(b.number), description: b.description || '', location: b.location || '', locationNote: b.locationNote || '', thumb: b.thumb || null, photoCount: photos.length, createdAt: b.createdAt || createdOf(b)};
+        const entry = {id: b.id, number: String(b.number), description: b.description || '', location: b.location || '', locationNote: b.locationNote || '', thumb: b.thumb || null, photoCount: photos.length, createdAt: b.createdAt || createdOf(b), pinX: b.pinX != null ? b.pinX : null, pinY: b.pinY != null ? b.pinY : null};
         if(!(await dbSave(entry, photos))) throw new Error('Couldn’t store box ' + entry.number + ' after ' + n + ' boxes.');
         const i = boxes.findIndex(x => x.id === entry.id);
         if(i >= 0) boxes[i] = entry; else boxes.push(entry);
@@ -751,6 +897,7 @@ service cloud.firestore {
   });
   $('#search').addEventListener('input', e => { q = e.target.value; renderList(); });
   $('#addBtn').addEventListener('click', () => { current = null; detailPhotos = []; detailFailed = false; openEdit(null); });
+  $('#mapBtn').addEventListener('click', () => { renderMapView(); show('map'); });
   $('#syncBtn').addEventListener('click', () => { confirmStop = false; renderSync(); show('sync'); });
   $('#exportBtn').addEventListener('click', exportAll);
   $('#importBtn').addEventListener('click', () => $('#importFile').click());
