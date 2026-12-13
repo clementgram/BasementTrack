@@ -464,11 +464,22 @@ service cloud.firestore {
     if(side === 'top') return [a, 0, b, 0];
     return [a, R.h, b, R.h];
   }
-  function tagSvg(label, x, y, cls, id){
+  function tagSvg(label, x, y, cls, id, cl){
     const w = Math.max(5.6, 1.9 * String(label).length + 2.6), h = 5;
-    return `<g class="r-tag ${cls || ''}" ${id ? `data-id="${esc(id)}"` : ''} transform="translate(${x.toFixed(2)} ${y.toFixed(2)})"><rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="1.2"/><text x="0" y="0">${esc(label)}</text></g>`;
+    return `<g class="r-tag ${cls || ''}" ${id ? `data-id="${esc(id)}"` : ''} ${cl != null ? `data-cluster="${cl}"` : ''} transform="translate(${x.toFixed(2)} ${y.toFixed(2)})"><rect x="${-w / 2}" y="${-h / 2}" width="${w}" height="${h}" rx="1.2"/><text x="0" y="0">${esc(label)}</text></g>`;
   }
-  // o.tags: 'click' (tags open their box), 'static' (faint) or none; o.skipId hides one box; o.pin = {x, y, label}; o.tap lets taps place a spot
+  // Boxes pinned almost on top of each other are grouped so they can be listed together.
+  function clusterBoxes(roomKey){
+    const R = ROOMS[roomKey], out = [];
+    boxes.forEach(b => {
+      if(b.location !== roomKey || b.pinX == null || b.pinY == null) return;
+      const x = b.pinX * R.w, y = b.pinY * R.h;
+      const c = out.find(c => Math.hypot(c.x - x, c.y - y) < 6);
+      if(c) c.items.push(b); else out.push({x: x, y: y, items: [b]});
+    });
+    return out;
+  }
+  // o.tags: 'click' (tags open their box, stacks open a list; o.sel marks the chosen stack), 'static' (faint) or none; o.skipId hides one box; o.pin = {x, y, label}; o.tap lets taps place a spot
   function roomSvg(roomKey, o){
     o = o || {};
     const R = ROOMS[roomKey];
@@ -488,10 +499,16 @@ service cloud.firestore {
       const g = wallSeg(R, w.side, w.from, w.to);
       s += `<line class="r-win" x1="${g[0]}" y1="${g[1]}" x2="${g[2]}" y2="${g[3]}"/><line class="r-win2" x1="${g[0]}" y1="${g[1]}" x2="${g[2]}" y2="${g[3]}"/>`;
     });
-    if(o.tags){
+    if(o.tags === 'click'){
+      clusterBoxes(roomKey).forEach((c, i) => {
+        const n = c.items.length, first = c.items[0];
+        if(o.sel === i) s += `<circle class="r-ring" cx="${c.x.toFixed(2)}" cy="${c.y.toFixed(2)}" r="6"/>`;
+        s += tagSvg(n > 1 ? first.number + ' +' + (n - 1) : first.number, c.x, c.y, '', n > 1 ? null : first.id, n > 1 ? i : null);
+      });
+    } else if(o.tags){
       boxes.forEach(b => {
         if(b.location !== roomKey || b.pinX == null || b.pinY == null || b.id === o.skipId) return;
-        s += tagSvg(b.number, b.pinX * R.w, b.pinY * R.h, o.tags === 'click' ? '' : 'dim', o.tags === 'click' ? b.id : null);
+        s += tagSvg(b.number, b.pinX * R.w, b.pinY * R.h, 'dim', null);
       });
     }
     if(o.pin){
@@ -506,23 +523,38 @@ service cloud.firestore {
     return `<div>${roomSvg(b.location, {tags: 'static', skipId: b.id, pin: {x: b.pinX, y: b.pinY, label: b.number}})}<p class="hint" style="text-align:center">${esc(b.location)}</p></div>`;
   }
   let mapRoom = 'Gæsteværelse';
+  let mapSel = null;   // index of the stack whose boxes are listed under the map
   function renderMapView(){
     const inRoom = boxes.filter(b => b.location === mapRoom);
     const missing = inRoom.filter(b => b.pinX == null).length;
+    const stacks = clusterBoxes(mapRoom);
+    if(mapSel != null && !(stacks[mapSel] && stacks[mapSel].items.length > 1)) mapSel = null;
+    const sel = mapSel != null ? stacks[mapSel] : null;
     views.map.innerHTML = `
       <div class="bar"><button class="linkbtn" data-act="back">Back</button><h2>Room map</h2><span></span></div>
       <div class="tabs" role="tablist">${Object.keys(ROOMS).map(k =>
         `<button class="tab ${k === mapRoom ? 'on' : ''}" data-act="room" data-room="${esc(k)}" role="tab" aria-selected="${k === mapRoom}">${esc(k)}</button>`).join('')}</div>
-      ${roomSvg(mapRoom, {tags: 'click'})}
-      <p class="hint">Tap a box number to open it. Blue double lines are windows, and gaps in the walls are doors.</p>
+      ${roomSvg(mapRoom, {tags: 'click', sel: mapSel})}
+      <p class="hint">Tap a box number to open it. A tag like “12 +2” is a stack of boxes: tap it to see them all. Blue double lines are windows, and gaps in the walls are doors.</p>
+      ${sel ? `<div id="stackPanel"><p style="margin:14px 0 6px"><strong>${sel.items.length} boxes at this spot</strong></p><ul class="list">${sel.items.map(b => `
+        <li><button class="card" data-id="${esc(b.id)}">
+          ${b.thumb ? `<img class="thumb" src="${b.thumb}" alt="">` : `<div class="thumb empty">No photo</div>`}
+          <div class="body"><span class="sticker">Box ${esc(b.number)}</span><span class="desc">${esc(b.description)}</span></div>
+        </button></li>`).join('')}</ul></div>` : ''}
       ${missing ? `<p class="hint">${missing} ${missing === 1 ? 'box here has' : 'boxes here have'} no spot on the map yet.</p>` : ''}`;
   }
   views.map.addEventListener('click', e => {
+    const st = e.target.closest('[data-cluster]');
+    if(st){
+      mapSel = +st.dataset.cluster; renderMapView();
+      const p = $('#stackPanel'); if(p) p.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+      return;
+    }
     const t = e.target.closest('[data-id]');
     if(t){ openDetail(t.dataset.id); return; }
     const el = e.target.closest('[data-act]'); if(!el) return;
     if(el.dataset.act === 'back') showList();
-    else if(el.dataset.act === 'room'){ mapRoom = el.dataset.room; renderMapView(); }
+    else if(el.dataset.act === 'room'){ mapRoom = el.dataset.room; mapSel = null; renderMapView(); }
   });
   function renderEditMap(){
     const wrap = $('#mapWrap'); if(!wrap) return;
